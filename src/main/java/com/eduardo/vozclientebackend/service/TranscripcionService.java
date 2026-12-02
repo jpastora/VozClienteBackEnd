@@ -15,7 +15,11 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.boot.restclient.RestTemplateBuilder;
 import org.springframework.core.io.FileSystemResource;
@@ -67,19 +71,25 @@ public class TranscripcionService {
 
     private final AnalisisAutomaticoService analisisAutomaticoService;
 
+    /** Transacción nueva e independiente: dentro de afterCommit la transacción original ya no confirma nada. */
+    private final TransactionTemplate transaccionNueva;
+
     public TranscripcionService(
         TranscripcionRepository transcripcionRepository,
         GrabacionRepository grabacionRepository,
         TranscripcionMapper transcripcionMapper,
         RestTemplateBuilder restTemplateBuilder,
         ColaTranscripcion cola,
-        AnalisisAutomaticoService analisisAutomaticoService
+        AnalisisAutomaticoService analisisAutomaticoService,
+        PlatformTransactionManager transactionManager
     ) {
         this.transcripcionRepository = transcripcionRepository;
         this.grabacionRepository = grabacionRepository;
         this.transcripcionMapper = transcripcionMapper;
         this.cola = cola;
         this.analisisAutomaticoService = analisisAutomaticoService;
+        this.transaccionNueva = new TransactionTemplate(transactionManager);
+        this.transaccionNueva.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
 
         this.restTemplate = restTemplateBuilder
             .connectTimeout(Duration.ofSeconds(10))
@@ -158,22 +168,51 @@ public class TranscripcionService {
 
     private void encolarAutomatica(Long grabacionId) {
         try {
-            // Si ya existe una transcripción (en cualquier estado) no se pisa: manda la solicitud manual.
-            if (transcripcionRepository.existsByGrabacionId(grabacionId)) {
+            // IMPORTANTE: esto corre en afterCommit. La transacción del cierre ya se confirmó, así que un
+            // save() "normal" se uniría a ella y su INSERT nunca se confirmaría (la fila se perdía y el
+            // hilo de la cola no la encontraba). Por eso se usa una transacción nueva y se encola DESPUÉS
+            // de confirmarla.
+            Long transcripcionId = transaccionNueva.execute(status -> {
+                // Si ya existe una transcripción (en cualquier estado) no se pisa: manda la solicitud manual.
+                if (transcripcionRepository.existsByGrabacionId(grabacionId)) {
+                    return null;
+                }
+                Transcripcion nueva = new Transcripcion();
+                nueva.setGrabacionId(grabacionId);
+                nueva.setIntentos(0);
+                nueva.setEstado(EstadoTranscripcion.PENDIENTE);
+                return transcripcionRepository.save(nueva).getId();
+            });
+            if (transcripcionId == null) {
                 return;
             }
-            Transcripcion nueva = new Transcripcion();
-            nueva.setGrabacionId(grabacionId);
-            nueva.setIntentos(0);
-            nueva.setEstado(EstadoTranscripcion.PENDIENTE);
-            Transcripcion guardada = transcripcionRepository.save(nueva);
-            cola.encolar(guardada.getId(), this::procesar);
+            cola.encolar(transcripcionId, this::procesar);
             log.info("Transcripción {} de la grabación {} puesta en cola ({} esperando)",
-                guardada.getId(), grabacionId, cola.enEspera());
+                transcripcionId, grabacionId, cola.enEspera());
         } catch (DataIntegrityViolationException e) {
             log.debug("La grabación {} ya tenía transcripción (solicitud simultánea)", grabacionId);
         } catch (Exception e) {
             log.error("No se pudo encolar la transcripción automática de la grabación {}", grabacionId, e);
+        }
+    }
+
+    /**
+     * Red de seguridad: grabaciones cerradas (COMPLETADA) que se quedaron sin transcripción, por ejemplo
+     * si el backend se reinició justo después del cierre. Corre al arrancar y cada minuto.
+     */
+    @Scheduled(initialDelayString = "${transcripcion.intervalo-recuperacion-ms:60000}",
+        fixedDelayString = "${transcripcion.intervalo-recuperacion-ms:60000}")
+    public void recuperarGrabacionesSinTranscripcion() {
+        if (!autoHabilitada) {
+            return;
+        }
+        try {
+            grabacionRepository.findByEstado(EstadoGrabacion.COMPLETADA).stream()
+                .map(Grabacion::getId)
+                .filter(id -> !transcripcionRepository.existsByGrabacionId(id))
+                .forEach(this::encolarAutomatica);
+        } catch (Exception e) {
+            log.error("No se pudieron recuperar las grabaciones sin transcripción", e);
         }
     }
 
@@ -195,6 +234,7 @@ public class TranscripcionService {
             if (!pendientes.isEmpty()) {
                 log.info("Se recuperaron {} transcripciones pendientes tras el arranque", pendientes.size());
             }
+            recuperarGrabacionesSinTranscripcion();
         } catch (Exception e) {
             log.error("No se pudieron recuperar las transcripciones pendientes", e);
         }
