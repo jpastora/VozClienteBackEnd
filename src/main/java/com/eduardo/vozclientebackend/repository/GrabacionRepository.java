@@ -38,4 +38,17 @@ public interface GrabacionRepository extends JpaRepository<Grabacion, Long> {
 
     List<Grabacion> findByEntrevistaIdIn(List<Long> entrevistaIds);
 
+    @Query("""
+    SELECT g.id
+    FROM Grabacion g
+    WHERE g.estado = :estado
+      AND NOT EXISTS (
+          SELECT t.id
+          FROM Transcripcion t
+          WHERE t.grabacionId = g.id
+      )
+    ORDER BY g.id
+    """)
+    List<Long> buscarIdsSinTranscripcion(@Param("estado") EstadoGrabacion estado);
+
 }
