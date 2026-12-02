@@ -207,10 +207,13 @@ public class TranscripcionService {
             return;
         }
         try {
-            grabacionRepository.findByEstado(EstadoGrabacion.COMPLETADA).stream()
-                .map(Grabacion::getId)
-                .filter(id -> !transcripcionRepository.existsByGrabacionId(id))
-                .forEach(this::encolarAutomatica);
+            List<Long> grabacionesPendientes = grabacionRepository
+                .buscarIdsSinTranscripcion(EstadoGrabacion.COMPLETADA);
+
+            if (!grabacionesPendientes.isEmpty()) {
+                log.info("Recuperando {} grabaciones sin transcripción", grabacionesPendientes.size());
+                grabacionesPendientes.forEach(this::encolarAutomatica);
+            }
         } catch (Exception e) {
             log.error("No se pudieron recuperar las grabaciones sin transcripción", e);
         }
