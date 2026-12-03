@@ -169,6 +169,12 @@
             <artifactId>spring-boot-starter-websocket-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- PostgreSQL real y desechable para las pruebas de persistencia (necesita Docker) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <repositories>
@@ -233,6 +239,16 @@
                         </configuration>
                     </execution>
                 </executions>
+            </plugin>
+            <!-- contextLoads necesita el Postgres de docker-compose (host postgres-db); lo cubre PersistenciaPostgresTest con Testcontainers -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <excludes>
+                        <exclude>**/VozClienteBackEndApplicationTests.java</exclude>
+                    </excludes>
+                </configuration>
             </plugin>
             <plugin>
                 <groupId>org.jacoco</groupId>
