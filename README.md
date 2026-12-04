@@ -146,6 +146,11 @@ src/
 | Crear | `POST` | `/api/v1/productos` | `201 Created` |
 | Actualizar | `PUT` | `/api/v1/productos/{id}` | `200 OK` |
 | Eliminar | `DELETE` | `/api/v1/productos/{id}` | `204 No Content` |
+| Actualizar representante | `PATCH` | `/api/representantes/{id}` | `200 OK` |
+
+La actualización de representante recibe `nombreCompleto` o `correo` (al menos uno) junto con la
+`version` actual de la cuenta. Un cambio de correo en una cuenta PENDIENTE con contraseña temporal
+genera y envía una temporal nueva; el resultado informa `correoEnviado`.
 
 Los errores se manejan de forma centralizada con `@RestControllerAdvice` y devuelven un cuerpo uniforme.
 
@@ -231,7 +236,11 @@ Ejecución:
 - Las contraseñas se guardan solo como hash BCrypt (columna `cuentas.contrasena_hash`, migración V7). Deben tener entre 8 y 20 caracteres, con al menos una mayúscula, una minúscula y un número. En el registro, el nombre completo solo admite letras (con tildes) y espacios.
 - Correo inexistente y contraseña incorrecta responden el mismo `401`, para no revelar qué correos están registrados. Ambos ingresos dejan la misma cookie de sesión `VC_SESION`.
 - Después de 5 intentos fallidos seguidos con el mismo correo (en 15 minutos), el ingreso con ese correo se bloquea 15 minutos y responde `429` (`security/LimiteIntentosIngreso.java`). También cuentan los correos que no existen, para que el bloqueo no revele cuáles están registrados. El conteo vive en memoria: alcanza para una sola instancia del back-end.
-- **Riesgo conocido (iteración 2):** el registro todavía no verifica el correo, porque el proyecto no tiene servidor de correo. Para que nadie conserve el acceso a una cuenta creada con un correo ajeno, cuando una cuenta con contraseña se vincula por primera vez con Google, la contraseña se borra y la cuenta sigue con Google. Pendiente para la iteración 2: verificación del correo al registrarse y recuperación de contraseña por correo (la pantalla ya existe en el front-end).
+- **¿Olvidó su contraseña?** (`POST /api/auth/recuperar` con `{ correo }`, `service/RecuperacionContrasenaService.java`): si el correo pertenece a una cuenta activa o pendiente que ingresa con contraseña, se le asigna una contraseña temporal (la misma de `ContrasenaTemporalService`) y se envía por correo. Al ingresar con ella, el sistema obliga a elegir una contraseña nueva.
+  - Responde siempre `202` con el mismo mensaje, exista o no el correo, y el correo se envía en segundo plano después de guardar, para no revelar qué correos están registrados.
+  - Las cuentas vinculadas a Google y las inactivas no reciben contraseña.
+  - Máximo 3 solicitudes por correo cada 30 minutos; las demás se ignoran en silencio.
+- **Riesgo conocido:** el registro todavía no verifica que el correo sea de quien se registra. Para que nadie conserve el acceso a una cuenta creada con un correo ajeno, cuando una cuenta con contraseña se vincula con Google, la contraseña se borra y la cuenta sigue con Google. Siguiente paso: enviar un enlace de verificación al registrarse, con el mismo servicio de correo.
 
 ### 9.2 Permisos por rol (RF-02)
 
@@ -241,6 +250,36 @@ Ejecución:
 - Solo son públicos los endpoints del consumidor: `GET /api/salas/{token}` y `PATCH /api/salas/{token}/responder`.
 
 URI de redirección registrados en Google Cloud: `http://localhost:8070/login/oauth2/code/google` y `http://localhost:4200/login/oauth2/code/google` (este último cuando se entra por el proxy de Angular).
+
+### 9.3 Paquetes, pago simulado y saldo de salas (RF-07, RF-17, RF-18)
+
+**Saldo de salas** (`service/SaldoSalasService.java`). No se guarda en la base de datos: se calcula cada vez, como define el modelo conceptual del ERS.
+
+- **Acreditadas:** salas de las compras con pago `APROBADO`.
+- **Consumidas:** se descuenta una sala cuando la llamada termina con una grabación correcta (`COMPLETADA`). Si la grabación falla o queda sin contenido, no se descuenta. Cada sala se descuenta una sola vez, aunque haya tenido varios intentos.
+- **Reservadas:** enlaces vigentes que todavía no se usan. No se descuentan, pero impiden generar más enlaces de los que el saldo cubre. Si el enlace vence o se elimina, la reserva se libera sola.
+- **Saldo** = acreditadas − consumidas; **disponibles** = saldo − reservadas. Ninguno de los dos es negativo.
+- `GET /api/saldo` devuelve esos cinco valores y `GET /api/saldo/consumos`, el historial de consumo. La empresa es la de la sesión; el administrador la elige con `X-Empresa-Id`.
+
+**Bloqueo sin saldo.** `POST /api/salas` responde `409` con el mensaje "Tu empresa no tiene salas disponibles…" si no hay salas disponibles. La fila de la empresa se bloquea durante la emisión, para que dos enlaces generados al mismo tiempo no usen la misma sala.
+
+> Una empresa nueva empieza con saldo 0: para generar enlaces primero hay que comprar un paquete en «Paquetes y saldo».
+
+**Compra con pago simulado** (`POST /api/compras`, `service/PagoSimuladoService.java`).
+
+- Cuerpo: `{ paqueteId, claveIdempotencia, titular, numeroTarjeta, vencimiento, cvv }`. La empresa y la cuenta salen de la sesión; el monto y las salas, del paquete; el estado del pago lo decide la pasarela simulada.
+- Validaciones: titular solo con letras, tarjeta de 16 dígitos con dígito verificador (Luhn), vencimiento `MM/AA` no vencido y CVV de 3 dígitos. Si algo no es válido, responde `400`.
+- Tarjetas de prueba: `4242 4242 4242 4242` se aprueba; `4000 0000 0000 0002` (rechazada por el banco) y `4000 0000 0000 9995` (fondos insuficientes) se rechazan. Un pago rechazado queda en el historial como `RECHAZADO` y no acredita salas.
+- El número completo y el CVV nunca se guardan ni se registran en los logs: la referencia solo conserva los últimos 4 dígitos.
+- Si el formulario se envía dos veces con la misma `claveIdempotencia`, se devuelve la compra ya registrada.
+- Una compra aprobada no se puede eliminar si sus salas ya se usaron o reservaron (`409`).
+
+**Paquetes** (`service/PaqueteService.java`, solo el administrador de la plataforma).
+
+- Nombre obligatorio, de hasta 50 caracteres y único sin importar mayúsculas (`409` si se repite). Cantidad de salas ≥ 1. Precio ≥ 0, con dos decimales como máximo.
+- Editar un paquete solo afecta las compras futuras: cada compra guarda su monto y sus salas.
+- `PATCH /api/paquetes/{id}/desactivar` deja de ofrecerlo sin tocar el saldo de quienes lo compraron, y `PATCH /api/paquetes/{id}/activar` lo vuelve a ofrecer. Un paquete que ya se vendió no se elimina (`409`): se desactiva.
+- **Recomendado:** el administrador elige qué paquete se muestra como «Recomendado» con `PATCH /api/paquetes/{id}/recomendar` (se le quita al anterior; debe estar activo) y lo quita con `PATCH /api/paquetes/{id}/quitar-recomendado`. Solo puede haber uno (índice único parcial `uq_paquetes_un_recomendado`, migración V12). Desactivar un paquete también le quita la marca.
 
 ## 10. Versionado
 

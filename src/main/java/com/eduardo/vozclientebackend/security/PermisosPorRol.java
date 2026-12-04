@@ -35,10 +35,17 @@ public final class PermisosPorRol {
     public static final String SALA_LEER = "sala:leer";
     /** Generar enlaces de sala. */
     public static final String SALA_CREAR = "sala:crear";
+    /** Eliminar salas. */
+    public static final String SALA_ELIMINAR = "sala:eliminar";
     /** Crear, consultar y desactivar representantes. */
     public static final String REPRESENTANTE_GESTIONAR = "representante:gestionar";
     /** Consultar entrevistas. */
     public static final String ENTREVISTA_LEER = "entrevista:leer";
+    /**
+     * Eliminar productos, representantes y entrevistas (con validación de integridad). Solo el
+     * administrador de la plataforma; el resto de los roles desactiva en lugar de eliminar.
+     */
+    public static final String DATOS_ELIMINAR = "datos:eliminar";
     /** Iniciar, finalizar y reportar fallas de entrevistas. */
     public static final String ENTREVISTA_GESTIONAR = "entrevista:gestionar";
     /** Consultar grabaciones. */
@@ -70,30 +77,50 @@ public final class PermisosPorRol {
 
     public static final String GUIA_GESTIONAR = "guia:gestionar";
 
+    public static final String ANALISIS_LEER = "analisis:leer";
+
+    public static final String ANALISIS_PROCESAR = "analisis:procesar";
+
+    /** Consultar el panel global de la plataforma (RF-19); solo el administrador de la plataforma. */
+    public static final String PANEL_GLOBAL_LEER = "panel:global";
+
     private static final Map<RolCuenta, Set<String>> PERMISOS = new EnumMap<>(RolCuenta.class);
 
     static {
         PERMISOS.put(RolCuenta.CLIENTE_ADMINISTRADOR, Set.of(
             PRODUCTO_LEER, PRODUCTO_ESCRIBIR,
-            SALA_LEER, SALA_CREAR,
+            SALA_LEER, SALA_CREAR, SALA_ELIMINAR,
             REPRESENTANTE_GESTIONAR,
             ENTREVISTA_LEER, ENTREVISTA_GESTIONAR,
             GRABACION_LEER, GRABACION_SUBIR,
             TRANSCRIPCION_LEER, TRANSCRIPCION_GESTIONAR,
             PAQUETE_LEER,
-            COMPRA_LEER, COMPRA_CREAR, GUIA_LEER, GUIA_CREAR, GUIA_GESTIONAR));
+            COMPRA_LEER, COMPRA_CREAR, GUIA_LEER, GUIA_CREAR, GUIA_GESTIONAR,
+            ANALISIS_LEER, ANALISIS_PROCESAR));
 
         PERMISOS.put(RolCuenta.REPRESENTANTE, Set.of(
             PRODUCTO_LEER,
-            SALA_LEER, SALA_CREAR,
+            SALA_LEER, SALA_CREAR, SALA_ELIMINAR,
             ENTREVISTA_LEER, ENTREVISTA_GESTIONAR, GUIA_LEER,
             GRABACION_SUBIR));
 
+        // Administrador de la plataforma: gestiona todo en modo soporte (empresa elegida con la
+        // cabecera X-Empresa-Id) y consulta, sin modificar, entrevistas, transcripciones y análisis.
+        // No conduce videollamadas ni graba (sin entrevista:gestionar ni grabacion:subir) y no compra.
         PERMISOS.put(RolCuenta.ADMINISTRADOR, Set.of(
             CUENTA_GESTIONAR,
             EMPRESA_GESTIONAR,
+            PANEL_GLOBAL_LEER,
             PAQUETE_LEER, PAQUETE_GESTIONAR,
-            COMPRA_LEER, COMPRA_GESTIONAR));
+            COMPRA_LEER, COMPRA_GESTIONAR,
+            PRODUCTO_LEER, PRODUCTO_ESCRIBIR,
+            SALA_LEER,
+            REPRESENTANTE_GESTIONAR,
+            ENTREVISTA_LEER, DATOS_ELIMINAR,
+            GRABACION_LEER,
+            TRANSCRIPCION_LEER,
+            GUIA_LEER, GUIA_CREAR, GUIA_GESTIONAR,
+            ANALISIS_LEER));
     }
 
     private PermisosPorRol() {

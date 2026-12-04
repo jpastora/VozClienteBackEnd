@@ -18,11 +18,15 @@ public interface EntrevistaRepository
 
     List<Entrevista> findBySalaId(Long salaId);
 
+    long countByRepresentanteId(Long representanteId);
+
     List<Entrevista> findByRepresentanteId(
         Long representanteId);
 
     List<Entrevista> findByEstado(
         EstadoEntrevista estado);
+
+    boolean existsBySalaIdAndEstado(Long salaId, EstadoEntrevista estado);
 
     List<Entrevista> findByEstadoAndInicioEnBefore(
         EstadoEntrevista estado,
